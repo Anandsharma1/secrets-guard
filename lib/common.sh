@@ -18,10 +18,12 @@ else
   C_RED=""; C_YELLOW=""; C_GREEN=""; C_DIM=""; C_RESET=""
 fi
 
-log_info()  { echo "${C_DIM}[secrets-guard]${C_RESET} $*"; }
+# When --json is active, suppress human-readable stdout logs (they'd
+# corrupt the JSON output). Warnings and errors still go to stderr.
+log_info()  { [[ "${SG_JSON:-0}" -eq 1 ]] || echo "${C_DIM}[secrets-guard]${C_RESET} $*"; }
 log_warn()  { echo "${C_YELLOW}[secrets-guard WARN]${C_RESET} $*" >&2; }
 log_err()   { echo "${C_RED}[secrets-guard ERROR]${C_RESET} $*" >&2; }
-log_ok()    { echo "${C_GREEN}[secrets-guard]${C_RESET} $*"; }
+log_ok()    { [[ "${SG_JSON:-0}" -eq 1 ]] || echo "${C_GREEN}[secrets-guard]${C_RESET} $*"; }
 
 die() {
   local code="${2:-$SG_EXIT_MISUSE}"

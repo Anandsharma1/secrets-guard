@@ -124,4 +124,168 @@ run_test test_hook_allows_clean_content
 run_test test_hook_fail_open_when_gitleaks_absent
 run_test test_hook_skips_non_write_tools
 
+# --- install ---
+test_install_writes_base_files() {
+  local target; target="$(make_target_repo install_base)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1 || { echo "  FAIL: install exited non-zero"; return 1; }
+  assert_file_exists "$target/.pre-commit-config.yaml"
+  assert_file_exists "$target/.gitleaks.toml"
+  assert_file_exists "$target/.github/workflows/secret-scan.yml"
+  assert_file_exists "$target/.claude/hooks/block-secrets.sh"
+  assert_file_exists "$target/.claude/settings.json"
+  assert_file_exists "$target/.secrets-guard-manifest"
+  assert_contains "$target/.pre-commit-config.yaml" "gitleaks"
+  assert_contains "$target/.gitleaks.toml" "anthropic-api-key"
+}
+
+test_install_rejects_non_git_target() {
+  local target="$WORK_ROOT/not_a_repo"
+  mkdir -p "$target"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  assert_exit_code $? 1
+}
+
+test_install_runs_pre_commit_install() {
+  if ! command -v pre-commit >/dev/null; then echo "  SKIP: pre-commit not installed"; return 0; fi
+  local target; target="$(make_target_repo install_precommit)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  assert_file_exists "$target/.git/hooks/pre-commit"
+}
+
+test_install_no_ci_omits_workflow() {
+  local target; target="$(make_target_repo install_no_ci)"
+  "$SG_BIN" install "$target" --no-ci >/dev/null 2>&1
+  assert_file_absent "$target/.github/workflows/secret-scan.yml"
+  assert_file_exists "$target/.gitleaks.toml"
+}
+
+test_install_no_agent_hook_omits_claude() {
+  local target; target="$(make_target_repo install_no_agent)"
+  "$SG_BIN" install "$target" --no-agent-hook >/dev/null 2>&1
+  assert_file_absent "$target/.claude/hooks/block-secrets.sh"
+  assert_file_absent "$target/.claude/settings.json"
+  assert_file_exists "$target/.gitleaks.toml"
+}
+
+test_install_claude_hook_registered() {
+  local target; target="$(make_target_repo install_hook_reg)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  jq -e '.hooks.PreToolUse[0].hooks[0].command | test("block-secrets\\.sh")' "$target/.claude/settings.json" >/dev/null \
+    || { echo "  FAIL: settings.json missing our hook"; cat "$target/.claude/settings.json"; return 1; }
+}
+
+test_install_merges_existing_claude_settings() {
+  local target; target="$(make_target_repo install_merge)"
+  mkdir -p "$target/.claude"
+  cat > "$target/.claude/settings.json" <<'JSON'
+{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"echo existing"}]}]}}
+JSON
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  jq -e '.hooks.Stop[0].hooks[0].command == "echo existing"' "$target/.claude/settings.json" >/dev/null \
+    || { echo "  FAIL: existing Stop hook lost"; cat "$target/.claude/settings.json"; return 1; }
+  jq -e '.hooks.PreToolUse[] | select(.hooks[0].command | test("block-secrets\\.sh"))' "$target/.claude/settings.json" >/dev/null \
+    || { echo "  FAIL: our hook not merged"; return 1; }
+}
+
+test_install_preserves_user_file_without_force() {
+  local target; target="$(make_target_repo install_preserve)"
+  echo "# user custom" > "$target/.gitleaks.toml"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local rc=$?
+  # Exit code 4 (conflict) expected
+  assert_exit_code $rc 4
+  assert_contains "$target/.gitleaks.toml" "user custom"
+}
+
+test_install_force_overwrites_with_backup() {
+  local target; target="$(make_target_repo install_force)"
+  echo "# user custom config" > "$target/.gitleaks.toml"
+  "$SG_BIN" install "$target" --force >/dev/null 2>&1
+  grep -q "user custom" "$target/.gitleaks.toml" && { echo "  FAIL: --force did not overwrite"; return 1; }
+  assert_contains "$target/.gitleaks.toml" "secrets-guard"
+  # Verify backup file exists
+  ls "$target/.gitleaks.toml.sg-backup-"* >/dev/null 2>&1 || { echo "  FAIL: no backup file created"; return 1; }
+}
+
+test_install_idempotent_second_run() {
+  local target; target="$(make_target_repo install_idempotent)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local first_hash; first_hash="$(sha256sum "$target/.gitleaks.toml" | awk '{print $1}')"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local second_hash; second_hash="$(sha256sum "$target/.gitleaks.toml" | awk '{print $1}')"
+  assert_eq "$first_hash" "$second_hash"
+  # settings.json should have exactly ONE of our hook entries, not two
+  local count; count="$(jq '[.hooks.PreToolUse[]? | select(.hooks[].command | test("block-secrets\\.sh"))] | length' "$target/.claude/settings.json")"
+  assert_eq "$count" "1"
+}
+
+test_install_json_output_schema() {
+  local target; target="$(make_target_repo install_json)"
+  local out; out="$("$SG_BIN" --json install "$target" 2>/dev/null)"
+  echo "$out" | jq -e '.schema_version == 1 and .command == "install" and .status == "ok" and (.data | has("files_created"))' >/dev/null \
+    || { echo "  FAIL: json schema invalid"; echo "$out"; return 1; }
+}
+
+run_test test_install_writes_base_files
+run_test test_install_rejects_non_git_target
+run_test test_install_runs_pre_commit_install
+run_test test_install_no_ci_omits_workflow
+run_test test_install_no_agent_hook_omits_claude
+run_test test_install_claude_hook_registered
+run_test test_install_merges_existing_claude_settings
+run_test test_install_preserves_user_file_without_force
+run_test test_install_force_overwrites_with_backup
+run_test test_install_idempotent_second_run
+run_test test_install_json_output_schema
+
+# --- end-to-end: install then commit ---
+test_install_blocks_commit_with_secret() {
+  if ! command -v gitleaks >/dev/null || ! command -v pre-commit >/dev/null; then
+    echo "  SKIP: gitleaks or pre-commit missing"; return 0
+  fi
+  local target; target="$(make_target_repo e2e_block)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  # Plant a real-shape Anthropic key
+  local fakekey
+  fakekey="sk-ant-api03-$(printf 'B%.0s' {1..90})"
+  echo "ANTHROPIC_API_KEY=$fakekey" > "$target/leak.txt"
+  git -C "$target" add leak.txt
+  ( cd "$target" && git commit -m "should fail" >/dev/null 2>&1 )
+  local rc=$?
+  [[ "$rc" -ne 0 ]] || { echo "  FAIL: commit succeeded but should have been blocked"; return 1; }
+}
+
+test_install_allows_clean_commit() {
+  if ! command -v gitleaks >/dev/null || ! command -v pre-commit >/dev/null; then
+    echo "  SKIP: gitleaks or pre-commit missing"; return 0
+  fi
+  local target; target="$(make_target_repo e2e_clean)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  echo "just a normal line" > "$target/clean.txt"
+  git -C "$target" add clean.txt
+  ( cd "$target" && git commit -m "clean commit" >/dev/null 2>&1 )
+  assert_exit_code $? 0
+}
+
+test_no_verify_bypasses_commit_hook() {
+  # This documents the limitation: --no-verify bypasses the git hook.
+  # The layer is a guardrail, not enforcement. Fixed by CI + branch protection.
+  if ! command -v gitleaks >/dev/null || ! command -v pre-commit >/dev/null; then
+    echo "  SKIP: gitleaks or pre-commit missing"; return 0
+  fi
+  local target; target="$(make_target_repo e2e_bypass)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local fakekey
+  fakekey="sk-ant-api03-$(printf 'C%.0s' {1..90})"
+  echo "ANTHROPIC_API_KEY=$fakekey" > "$target/leak.txt"
+  git -C "$target" add leak.txt
+  ( cd "$target" && git commit --no-verify -m "bypass" >/dev/null 2>&1 )
+  # Commit SUCCEEDS despite secret — documented bypass.
+  assert_exit_code $? 0
+}
+
+run_test test_install_blocks_commit_with_secret
+run_test test_install_allows_clean_commit
+run_test test_no_verify_bypasses_commit_hook
+
 report_results
