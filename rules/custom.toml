@@ -1,0 +1,34 @@
+# Custom gitleaks rules shipped with secrets-guard.
+# At install time, concatenated onto templates/gitleaks.toml.
+# These rules are additive on top of gitleaks' built-in ruleset.
+# See spec v2 § "Detection rules" for the anchoring strategy.
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API key (sk-ant-api03-*)"
+regex = '''sk-ant-api03-[A-Za-z0-9_-]{85,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "huggingface-token"
+description = "Hugging Face access token (hf_*)"
+regex = '''hf_[A-Za-z0-9]{34}'''
+keywords = ["hf_"]
+
+[[rules]]
+id = "env-var-anthropic"
+description = "ANTHROPIC_API_KEY env var assignment"
+regex = '''(?i)ANTHROPIC_API_KEY\s*[:=]\s*['"]?(sk-ant-[A-Za-z0-9_-]{50,})'''
+keywords = ["ANTHROPIC_API_KEY"]
+
+[[rules]]
+id = "env-var-openai-real"
+description = "OPENAI_API_KEY env var assignment"
+regex = '''(?i)OPENAI_API_KEY\s*[:=]\s*['"]?(sk-[A-Za-z0-9]{40,})'''
+keywords = ["OPENAI_API_KEY"]
+
+[[rules]]
+id = "azure-openai-key"
+description = "Azure OpenAI endpoint key"
+regex = '''(?i)(azure[_-]?openai[_-]?key|AZURE_OPENAI_KEY)\s*[:=]\s*['"]?([a-f0-9]{32})'''
+keywords = ["AZURE_OPENAI_KEY", "azure_openai_key"]

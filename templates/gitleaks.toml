@@ -1,0 +1,34 @@
+# secrets-guard default gitleaks config. Edit per-repo to tune.
+# Docs: https://github.com/gitleaks/gitleaks#configuration
+#
+# Install concatenates rules/custom.toml onto this file to produce a
+# self-contained target-repo .gitleaks.toml. useDefault=true inherits
+# gitleaks' 150+ built-in rules.
+
+title = "secrets-guard gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "secrets-guard allowlist — known-safe paths and dummy values"
+# Path allowlist is preferred over regex allowlist (more explicit, less risk of FN).
+paths = [
+  '''(?i)tests?/fixtures/.*''',
+  '''.*\.example$''',
+  '''.*\.sample$''',
+  '''\.gitleaks\.toml$''',
+  '''\.secrets-guard-manifest$''',
+]
+# Tight, anchored patterns only — see spec v2 § "Allowlist design principles".
+regexes = [
+  '''\byour-key-here\b''',
+  '''\bYOUR_API_KEY\b''',
+  '''\bEXAMPLE_KEY\b''',
+  '''\bdummy-(test|example|placeholder)-[a-z]+-key\b''',
+  '''["'=]replace[-_]me["'=]''',
+]
+# To exempt historical findings, add commit hashes here:
+# commits = ["abc123..."]
+
+# --- custom rules appended by installer from rules/custom.toml ---
