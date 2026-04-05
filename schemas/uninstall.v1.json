@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Anandsharma1/secrets-guard/schemas/uninstall.v1.json",
+  "title": "secrets-guard uninstall output (v1)",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "exit_code", "timestamp", "data", "warnings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "uninstall"},
+    "status": {"enum": ["ok", "misuse", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 10]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["target", "files_removed", "files_skipped_modified", "settings_restored", "manifest_found"],
+      "properties": {
+        "target": {"type": "string"},
+        "files_removed": {"type": "array", "items": {"type": "string"}},
+        "files_skipped_modified": {"type": "array", "items": {"type": "string"}},
+        "settings_restored": {"type": "boolean"},
+        "manifest_found": {"type": "boolean"}
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"type": "string"}}
+  }
+}

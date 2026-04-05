@@ -23,9 +23,15 @@ keywords = ["ANTHROPIC_API_KEY"]
 
 [[rules]]
 id = "env-var-openai-real"
-description = "OPENAI_API_KEY env var assignment"
-regex = '''(?i)OPENAI_API_KEY\s*[:=]\s*['"]?(sk-[A-Za-z0-9]{40,})'''
+description = "OPENAI_API_KEY env var assignment (sk-* or sk-proj-*)"
+regex = '''(?i)OPENAI_API_KEY\s*[:=]\s*['"]?(sk-[A-Za-z0-9_-]{40,})'''
 keywords = ["OPENAI_API_KEY"]
+
+[[rules]]
+id = "openai-project-key"
+description = "OpenAI project-scoped API key (sk-proj-*)"
+regex = '''sk-proj-[A-Za-z0-9_-]{40,}'''
+keywords = ["sk-proj-"]
 
 [[rules]]
 id = "azure-openai-key"

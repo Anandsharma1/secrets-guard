@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Anandsharma1/secrets-guard/schemas/branch-protection.v1.json",
+  "title": "secrets-guard check-branch-protection output (v1)",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "exit_code", "timestamp", "data", "warnings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "check-branch-protection"},
+    "status": {"enum": ["ok", "policy_violation", "misuse", "dep_missing", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 2, 5, 10]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["owner", "repo", "branch", "protected", "required_checks", "has_secret_scan_check", "message"],
+      "properties": {
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "branch": {"type": "string"},
+        "protected": {"type": "boolean"},
+        "required_checks": {"type": "array", "items": {"type": "string"}},
+        "has_secret_scan_check": {"type": "boolean"},
+        "message": {"type": "string"}
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"type": "string"}}
+  }
+}

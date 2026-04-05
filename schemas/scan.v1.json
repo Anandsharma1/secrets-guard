@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Anandsharma1/secrets-guard/schemas/scan.v1.json",
+  "title": "secrets-guard scan output (v1)",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "exit_code", "timestamp", "data", "warnings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "scan"},
+    "status": {"enum": ["ok", "findings", "misuse", "dep_missing", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 2, 3, 10]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["target", "config_source", "total", "findings"],
+      "properties": {
+        "target": {"type": "string"},
+        "config_source": {"type": "string"},
+        "total": {"type": "integer", "minimum": 0},
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule_id", "file", "line"],
+            "properties": {
+              "rule_id": {"type": "string"},
+              "file": {"type": "string"},
+              "line": {"type": "integer"},
+              "commit": {"type": "string"},
+              "description": {"type": "string"},
+              "match": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"type": "string"}}
+  }
+}

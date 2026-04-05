@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Anandsharma1/secrets-guard/schemas/preflight.v1.json",
+  "title": "secrets-guard preflight output (v1)",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "exit_code", "timestamp", "data", "warnings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "preflight"},
+    "status": {"enum": ["ok", "dep_missing", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 2, 10]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["bash_version", "required", "optional", "missing_required"],
+      "properties": {
+        "bash_version": {"type": "string"},
+        "required": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["present", "version"],
+            "properties": {
+              "present": {"type": "boolean"},
+              "version": {"type": "string"}
+            }
+          }
+        },
+        "optional": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["present", "version"],
+            "properties": {
+              "present": {"type": "boolean"},
+              "version": {"type": "string"}
+            }
+          }
+        },
+        "missing_required": {"type": "integer", "minimum": 0}
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"type": "string"}}
+  }
+}

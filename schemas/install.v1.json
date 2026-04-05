@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Anandsharma1/secrets-guard/schemas/install.v1.json",
+  "title": "secrets-guard install output (v1)",
+  "type": "object",
+  "required": ["schema_version", "command", "status", "exit_code", "timestamp", "data", "warnings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "install"},
+    "status": {"enum": ["ok", "conflict", "misuse", "dep_missing", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 2, 4, 10]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["target", "files_created", "files_skipped", "files_conflicted", "files_overwritten", "settings_merged", "manifest_path"],
+      "properties": {
+        "target": {"type": "string"},
+        "files_created": {"type": "array", "items": {"type": "string"}},
+        "files_skipped": {"type": "array", "items": {"type": "string"}},
+        "files_conflicted": {"type": "array", "items": {"type": "string"}},
+        "files_overwritten": {"type": "array", "items": {"type": "string"}},
+        "settings_merged": {"type": "boolean"},
+        "manifest_path": {"type": "string"}
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"type": "string"}}
+  }
+}

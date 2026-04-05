@@ -357,4 +357,67 @@ run_test test_uninstall_force_removes_user_modified
 run_test test_uninstall_rejects_without_manifest
 run_test test_uninstall_json_output
 
+# --- scan ---
+test_scan_finds_historical_secret() {
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local target; target="$(make_target_repo scan_history)"
+  local fakekey
+  fakekey="sk-ant-api03-$(printf 'D%.0s' {1..90})"
+  echo "ANTHROPIC_API_KEY=$fakekey" > "$target/leak.txt"
+  git -C "$target" add leak.txt
+  git -C "$target" -c user.name=t -c user.email=t@x.com commit -q --no-verify -m "leak"
+  "$SG_BIN" scan "$target" >/dev/null 2>&1
+  assert_exit_code $? 3
+}
+
+test_scan_clean_repo_exits_zero() {
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local target; target="$(make_target_repo scan_clean)"
+  "$SG_BIN" scan "$target" >/dev/null 2>&1
+  assert_exit_code $? 0
+}
+
+test_scan_json_output_schema() {
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local target; target="$(make_target_repo scan_json)"
+  local out; out="$("$SG_BIN" --json scan "$target" 2>/dev/null)"
+  echo "$out" | jq -e '.schema_version == 1 and .command == "scan" and .status == "ok" and .data.total == 0 and (.data.findings | type == "array")' >/dev/null \
+    || { echo "  FAIL: scan json schema invalid"; echo "$out"; return 1; }
+}
+
+test_scan_uses_target_gitleaks_toml_if_present() {
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local target; target="$(make_target_repo scan_config)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local out; out="$("$SG_BIN" scan "$target" 2>&1)" || true
+  echo "$out" | grep -q "config: target" || { echo "  FAIL: expected config:target"; echo "$out"; return 1; }
+}
+
+run_test test_scan_finds_historical_secret
+run_test test_scan_clean_repo_exits_zero
+run_test test_scan_json_output_schema
+run_test test_scan_uses_target_gitleaks_toml_if_present
+
+# --- check-branch-protection (no gh auth required for misuse tests) ---
+test_branch_protection_requires_owner_repo() {
+  "$SG_BIN" check-branch-protection 2>/dev/null
+  assert_exit_code $? 1
+}
+
+test_branch_protection_rejects_bad_format() {
+  "$SG_BIN" check-branch-protection "notaformat" 2>/dev/null
+  assert_exit_code $? 1
+}
+
+run_test test_branch_protection_requires_owner_repo
+run_test test_branch_protection_rejects_bad_format
+
+# --- JSON schema validation (if ajv or python jsonschema available) ---
+test_all_schemas_are_valid_json() {
+  for f in "$ROOT"/schemas/*.json; do
+    jq -e '.["$schema"]' "$f" >/dev/null || { echo "  FAIL: $f invalid"; return 1; }
+  done
+}
+run_test test_all_schemas_are_valid_json
+
 report_results
