@@ -288,4 +288,73 @@ run_test test_install_blocks_commit_with_secret
 run_test test_install_allows_clean_commit
 run_test test_no_verify_bypasses_commit_hook
 
+# --- uninstall ---
+test_uninstall_removes_all_created_files() {
+  local target; target="$(make_target_repo uninstall_clean)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1 || { echo "  FAIL: uninstall exit non-zero"; return 1; }
+  assert_file_absent "$target/.pre-commit-config.yaml"
+  assert_file_absent "$target/.gitleaks.toml"
+  assert_file_absent "$target/.github/workflows/secret-scan.yml"
+  assert_file_absent "$target/.claude/hooks/block-secrets.sh"
+  assert_file_absent "$target/.claude/settings.json"
+  assert_file_absent "$target/.secrets-guard-manifest"
+}
+
+test_uninstall_restores_preexisting_settings() {
+  local target; target="$(make_target_repo uninstall_restore)"
+  mkdir -p "$target/.claude"
+  cat > "$target/.claude/settings.json" <<'JSON'
+{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"echo existing"}]}]}}
+JSON
+  local pre_hash; pre_hash="$(sha256sum "$target/.claude/settings.json" | awk '{print $1}')"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  assert_file_exists "$target/.claude/settings.json"
+  local post_hash; post_hash="$(sha256sum "$target/.claude/settings.json" | awk '{print $1}')"
+  assert_eq "$post_hash" "$pre_hash"
+}
+
+test_uninstall_skips_user_modified_file() {
+  local target; target="$(make_target_repo uninstall_skip)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  # User edits gitleaks config after install
+  echo "# user added a line" >> "$target/.gitleaks.toml"
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  # File should still exist (user-modified)
+  assert_file_exists "$target/.gitleaks.toml"
+  assert_contains "$target/.gitleaks.toml" "user added a line"
+  # Manifest preserved since we skipped something
+  assert_file_exists "$target/.secrets-guard-manifest"
+}
+
+test_uninstall_force_removes_user_modified() {
+  local target; target="$(make_target_repo uninstall_force)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  echo "# user edit" >> "$target/.gitleaks.toml"
+  "$SG_BIN" uninstall "$target" --force >/dev/null 2>&1
+  assert_file_absent "$target/.gitleaks.toml"
+}
+
+test_uninstall_rejects_without_manifest() {
+  local target; target="$(make_target_repo uninstall_no_manifest)"
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  assert_exit_code $? 1
+}
+
+test_uninstall_json_output() {
+  local target; target="$(make_target_repo uninstall_json)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local out; out="$("$SG_BIN" --json uninstall "$target" 2>/dev/null)"
+  echo "$out" | jq -e '.schema_version == 1 and .command == "uninstall" and .status == "ok" and (.data.files_removed | length > 0)' >/dev/null \
+    || { echo "  FAIL: uninstall json invalid"; echo "$out"; return 1; }
+}
+
+run_test test_uninstall_removes_all_created_files
+run_test test_uninstall_restores_preexisting_settings
+run_test test_uninstall_skips_user_modified_file
+run_test test_uninstall_force_removes_user_modified
+run_test test_uninstall_rejects_without_manifest
+run_test test_uninstall_json_output
+
 report_results
