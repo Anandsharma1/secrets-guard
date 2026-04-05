@@ -6,3 +6,8 @@
 
 # test output
 /tests/work/
+
+# install state (manifest is per-machine install-time artifact)
+.secrets-guard-manifest
+.claude/settings.json.sg-backup-*
+*.sg-backup-*
