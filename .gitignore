@@ -1,0 +1,8 @@
+# local scratch
+*.log
+/tmp/
+/scratch/
+.DS_Store
+
+# test output
+/tests/work/
