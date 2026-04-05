@@ -420,4 +420,126 @@ test_all_schemas_are_valid_json() {
 }
 run_test test_all_schemas_are_valid_json
 
+# --- regression: critical bugs from deep review ---
+
+test_install_twice_then_uninstall_settings_consistent() {
+  # Critical bug #1: double-install corrupted settings.json on uninstall
+  local target; target="$(make_target_repo reg_double_install)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  # settings.json should be gone (we created it both times) OR empty
+  if [[ -f "$target/.claude/settings.json" ]]; then
+    # If it exists, it must NOT reference block-secrets.sh
+    if jq -e '.hooks.PreToolUse[]? | .hooks[]? | select(.command | test("block-secrets"))' "$target/.claude/settings.json" >/dev/null 2>&1; then
+      echo "  FAIL: settings.json still references block-secrets.sh after uninstall"
+      cat "$target/.claude/settings.json"
+      return 1
+    fi
+  fi
+}
+
+test_uninstall_skip_preserves_backup() {
+  # Critical bug #2: user-modified skip deleted the backup too
+  local target; target="$(make_target_repo reg_preserve_backup)"
+  mkdir -p "$target/.claude"
+  echo '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"echo pre"}]}]}}' > "$target/.claude/settings.json"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  # User edits settings.json
+  jq '.extra_user_field = "added"' "$target/.claude/settings.json" > "$target/.claude/settings.json.tmp"
+  mv "$target/.claude/settings.json.tmp" "$target/.claude/settings.json"
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  # Backup should still exist (since restoration was skipped)
+  ls "$target/.claude/settings.json.sg-backup-"* >/dev/null 2>&1 || { echo "  FAIL: backup deleted even though restore was skipped"; return 1; }
+}
+
+test_install_readonly_target_fails_loudly() {
+  # Critical bug #3: read-only target silently reported success
+  local target; target="$(make_target_repo reg_readonly)"
+  chmod 555 "$target"  # read + execute only
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  local rc=$?
+  chmod 755 "$target"  # cleanup
+  [[ "$rc" -ne 0 ]] || { echo "  FAIL: install on read-only dir returned 0"; return 1; }
+}
+
+test_install_post_scan_with_findings_exits_3() {
+  # Critical bug #4: --post-install-scan findings didn't change exit code
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local target; target="$(make_target_repo reg_post_scan)"
+  # Plant a historical secret
+  local fakekey
+  fakekey="sk-ant-api03-$(printf 'F%.0s' {1..90})"
+  echo "ANTHROPIC_API_KEY=$fakekey" > "$target/historical.txt"
+  git -C "$target" add historical.txt
+  git -C "$target" -c user.name=t -c user.email=t@x commit -q --no-verify -m "planted"
+  "$SG_BIN" install "$target" --post-install-scan >/dev/null 2>&1
+  assert_exit_code $? 3
+}
+
+test_die_emits_json_when_json_flag_set() {
+  # Critical bug #5: --json mode emitted no JSON on error paths
+  local out
+  out="$("$SG_BIN" --json install /nonexistent/path/does/not/exist 2>/dev/null)" || true
+  echo "$out" | jq -e '.schema_version == 1 and .command == "install" and .status == "misuse" and (.errors | length > 0)' >/dev/null \
+    || { echo "  FAIL: die() did not emit JSON envelope"; echo "$out"; return 1; }
+}
+
+test_multiedit_hook_matcher_registered() {
+  # Notable bug #6: MultiEdit was not in matcher
+  local target; target="$(make_target_repo reg_multiedit)"
+  "$SG_BIN" install "$target" >/dev/null 2>&1
+  jq -e '.hooks.PreToolUse[0].matcher | test("MultiEdit")' "$target/.claude/settings.json" >/dev/null \
+    || { echo "  FAIL: MultiEdit not in hook matcher"; cat "$target/.claude/settings.json"; return 1; }
+}
+
+test_hook_fails_open_on_malformed_json_input() {
+  # Notable bug #7: hook failed-closed on malformed JSON, wedging the agent
+  local hook="$ROOT/templates/claude-hook-block-secrets.sh"
+  echo "this is not json" | bash "$hook" 2>/dev/null
+  assert_exit_code $? 0
+}
+
+test_hook_blocks_multiedit_with_secret() {
+  if ! command -v gitleaks >/dev/null; then echo "  SKIP: gitleaks missing"; return 0; fi
+  local hook="$ROOT/templates/claude-hook-block-secrets.sh"
+  local target; target="$(make_target_repo reg_multiedit_scan)"
+  build_gitleaks_config "$target"
+  local fakekey
+  fakekey="sk-ant-api03-$(printf 'G%.0s' {1..90})"
+  local payload="{\"tool_name\":\"MultiEdit\",\"tool_input\":{\"edits\":[{\"new_string\":\"ANTHROPIC_API_KEY=$fakekey\"}]}}"
+  echo "$payload" | CLAUDE_PROJECT_DIR="$target" bash "$hook" >/dev/null 2>&1
+  assert_exit_code $? 2
+}
+
+test_install_skips_pre_commit_install_when_config_conflict() {
+  # Notable bug #8: pre-commit install ran against user's non-gitleaks config
+  if ! command -v pre-commit >/dev/null; then echo "  SKIP: pre-commit missing"; return 0; fi
+  local target; target="$(make_target_repo reg_pc_conflict)"
+  cat > "$target/.pre-commit-config.yaml" <<'YAML'
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: end-of-file-fixer
+YAML
+  "$SG_BIN" install "$target" >/dev/null 2>&1 || true
+  # .git/hooks/pre-commit should NOT have been wired since our gitleaks config didn't land
+  if [[ -f "$target/.git/hooks/pre-commit" ]]; then
+    echo "  FAIL: pre-commit hook wired despite config conflict (would run non-gitleaks config)"; return 1
+  fi
+  # User's file unchanged
+  assert_contains "$target/.pre-commit-config.yaml" "end-of-file-fixer"
+}
+
+run_test test_install_twice_then_uninstall_settings_consistent
+run_test test_uninstall_skip_preserves_backup
+run_test test_install_readonly_target_fails_loudly
+run_test test_install_post_scan_with_findings_exits_3
+run_test test_die_emits_json_when_json_flag_set
+run_test test_multiedit_hook_matcher_registered
+run_test test_hook_fails_open_on_malformed_json_input
+run_test test_hook_blocks_multiedit_with_secret
+run_test test_install_skips_pre_commit_install_when_config_conflict
+
 report_results

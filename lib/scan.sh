@@ -4,6 +4,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./common.sh
 source "$SCRIPT_DIR/common.sh"
+export SG_COMMAND="scan"
 require_bash_4
 
 TARGET=""
@@ -95,8 +96,13 @@ else
   log_warn "scan found $count finding(s) in $TARGET"
   log_info "config: $config_source"
   echo
-  # Grouped by rule for readability
-  jq -r 'group_by(.RuleID) | .[] | "### \(.[0].RuleID) (\(length) occurrence\(if length==1 then "" else "s" end))\n\(map("  - \(.File):\(.StartLine)  \(.Description)") | .[0:10] | join("\n"))\(if length>10 then "\n  ... \(length-10) more" else "" end)"' "$report_file" 2>/dev/null || cat "$report_file"
+  # Grouped by rule for readability, with short commit SHA for triage
+  jq -r '
+    group_by(.RuleID) | .[] |
+    "### \(.[0].RuleID) (\(length) occurrence\(if length==1 then "" else "s" end))\n" +
+    (map("  - \(.File):\(.StartLine)  [\(.Commit[:7] // "uncommitted")]  \(.Description)") | .[0:10] | join("\n")) +
+    (if length>10 then "\n  ... \(length-10) more" else "" end)
+  ' "$report_file" 2>/dev/null || cat "$report_file"
   echo
   log_warn "Next steps:"
   log_warn "  1. For each finding, rotate the credential FIRST (don't try to remediate history first)"

@@ -18,7 +18,7 @@ on:
 
 jobs:
   trufflehog-verified:
-    name: trufflehog (verified)
+    name: trufflehog-verified
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
           extra_args: --only-verified
 
   gitleaks-scan:
-    name: gitleaks (unverified)
+    name: gitleaks-scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -5,6 +5,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./common.sh
 source "$SCRIPT_DIR/common.sh"
+export SG_COMMAND="install"
 require_bash_4
 
 # --- Flags ---
@@ -50,6 +51,20 @@ assert_git_repo "$TARGET"
 
 MANIFEST="$TARGET/.secrets-guard-manifest"
 TS_SAFE="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# Read prior manifest (if any) to track settings.json ownership across installs.
+# Needed to prevent backup-pollution on repeated installs (critical bug #1).
+PRIOR_SETTINGS_STATE="none"   # one of: none, created, merged
+PRIOR_SETTINGS_BACKUP=""      # filename of pre-existing backup, if any
+if [[ -f "$MANIFEST" ]]; then
+  if grep -qP '^CREATED\t\.claude/settings\.json\t' "$MANIFEST" 2>/dev/null; then
+    PRIOR_SETTINGS_STATE="created"
+  fi
+  if grep -qP '^MERGED\t\.claude/settings\.json\t' "$MANIFEST" 2>/dev/null; then
+    PRIOR_SETTINGS_STATE="merged"
+    PRIOR_SETTINGS_BACKUP="$(awk -F'\t' '$1=="MERGED" && $2==".claude/settings.json" {print $5}' "$MANIFEST" | head -n1)"
+  fi
+fi
 
 # Arrays for JSON/report output
 _FILES_CREATED=()
@@ -102,14 +117,14 @@ install_file() {
     # --force path: backup + overwrite
     local pre_hash; pre_hash="$(sg_sha256 "$dst")"
     local backup="$dst.sg-backup-$TS_SAFE"
-    cp "$dst" "$backup"
-    cp "$src" "$dst"
+    cp "$dst" "$backup" || die "failed to back up (permissions? disk full?): $dst_rel" "$SG_EXIT_INTERNAL"
+    cp "$src" "$dst" || die "failed to write (permissions?): $dst_rel" "$SG_EXIT_INTERNAL"
     local post_hash; post_hash="$(sg_sha256 "$dst")"
     log_ok "overwrote (backup at $(basename "$backup")): $desc"
     _FILES_OVERWRITTEN+=("$dst_rel")
     manifest_record OVERWROTE "$dst_rel" "$post_hash" "$pre_hash" "$(basename "$backup")"
   else
-    cp "$src" "$dst"
+    cp "$src" "$dst" || die "failed to write (permissions? disk full?): $dst_rel" "$SG_EXIT_INTERNAL"
     local post_hash; post_hash="$(sg_sha256 "$dst")"
     log_ok "wrote: $desc"
     _FILES_CREATED+=("$dst_rel")
@@ -135,31 +150,41 @@ install_claude_hook() {
   mkdir -p "$(dirname "$settings")"
 
   if [[ ! -f "$settings" ]]; then
+    # Fresh creation
     echo '{}' > "$settings"
     local post_hash; post_hash="$(sg_sha256 "$settings")"
     manifest_record CREATED ".claude/settings.json" "$post_hash" "-" "-"
+  elif [[ "$PRIOR_SETTINGS_STATE" == "created" ]]; then
+    # We created this file on a prior install. Don't create a new backup —
+    # treat as CREATED again (idempotent re-install).
+    log_info "settings.json owned by secrets-guard (prior install); no backup needed"
+    manifest_record CREATED ".claude/settings.json" "-" "-" "-"
   else
     # Validate JSON before touching it
     if ! jq -e '.' "$settings" >/dev/null 2>&1; then
       _WARNINGS+=("settings.json at $settings is malformed JSON; use --force to back up and replace")
-      log_err ".claude/settings.json is malformed JSON. Aborting hook merge."
       if [[ "$FORCE" -eq 0 ]]; then
+        log_err ".claude/settings.json is malformed JSON. Use --force to back up and replace."
         _STATUS="conflict"
         _EXIT_CODE="$SG_EXIT_CONFLICT"
         return 0
       fi
       # --force: back up and replace with {}
-      cp "$settings" "$settings.sg-backup-$TS_SAFE"
+      cp "$settings" "$settings.sg-backup-$TS_SAFE" || die "failed to back up malformed settings.json" "$SG_EXIT_INTERNAL"
       echo '{}' > "$settings"
     fi
 
     local pre_hash; pre_hash="$(sg_sha256 "$settings")"
-    # Only back up if no sg-backup already present
-    if ! ls "$settings.sg-backup"* >/dev/null 2>&1; then
-      cp "$settings" "$settings.sg-backup-$TS_SAFE"
-      manifest_record CREATED ".claude/settings.json.sg-backup-$TS_SAFE" "$pre_hash" "-" "-"
+    local backup_ts="$TS_SAFE"
+    if [[ "$PRIOR_SETTINGS_STATE" == "merged" && -n "$PRIOR_SETTINGS_BACKUP" && -f "$settings.sg-backup-$PRIOR_SETTINGS_BACKUP" ]]; then
+      # Reuse existing backup from prior install — don't create redundant copy
+      backup_ts="$PRIOR_SETTINGS_BACKUP"
+      log_info "reusing prior settings.json backup (sg-backup-$backup_ts)"
+    else
+      cp "$settings" "$settings.sg-backup-$backup_ts" || die "failed to back up settings.json" "$SG_EXIT_INTERNAL"
     fi
-    manifest_record MERGED ".claude/settings.json" "-" "$pre_hash" "$TS_SAFE"
+    # Track backup via MERGED record's EXTRA column — not as separate CREATED
+    manifest_record MERGED ".claude/settings.json" "-" "$pre_hash" "$backup_ts"
   fi
 
   # jq merge: remove any prior block-secrets.sh entry, then add ours
@@ -171,7 +196,7 @@ install_claude_hook() {
         select((.hooks // []) | all(.command | test("block-secrets\\.sh") | not))
       )
     | .hooks.PreToolUse += [{
-        "matcher": "Edit|Write",
+        "matcher": "Edit|Write|MultiEdit",
         "hooks": [{
           "type": "command",
           "command": ".claude/hooks/block-secrets.sh",
@@ -196,6 +221,7 @@ install_claude_hook() {
 run_post_install_scan() {
   if ! command -v gitleaks >/dev/null 2>&1; then
     log_warn "post-install scan requested but gitleaks not installed — skipping"
+    _WARNINGS+=("post_install_scan_skipped_no_gitleaks")
     return 0
   fi
   log_info "running post-install history scan..."
@@ -203,9 +229,16 @@ run_post_install_scan() {
   ( cd "$TARGET" && gitleaks detect --source . --no-banner --report-format json --report-path "$findings" >/dev/null 2>&1 ) || true
   local count; count="$(jq 'length' "$findings" 2>/dev/null || echo 0)"
   if [[ "$count" -gt 0 ]]; then
-    log_warn "post-install scan found $count finding(s) in git history"
+    log_warn "post-install scan found $count finding(s) in git history — ROTATE THESE CREDENTIALS NOW"
     jq -r '.[] | "  - \(.RuleID) \(.File):\(.StartLine)"' "$findings" 2>/dev/null | head -20
     _WARNINGS+=("post_install_scan_found_$count")
+    _POST_INSTALL_FINDINGS="$count"
+    # Exit-code 3 (findings) takes precedence over conflict (4) only if no
+    # conflicts; conflicts stay priority.
+    if [[ "$_STATUS" == "ok" ]]; then
+      _STATUS="findings"
+      _EXIT_CODE="$SG_EXIT_FINDINGS"
+    fi
   else
     log_ok "post-install scan: clean history"
   fi
@@ -263,8 +296,19 @@ init_manifest
 install_file "$SG_TEMPLATES/pre-commit-config.yaml" ".pre-commit-config.yaml" ".pre-commit-config.yaml"
 install_gitleaks_config
 
-# Wire git's native pre-commit hook
-if command -v pre-commit >/dev/null 2>&1; then
+# Wire git's native pre-commit hook — only if our config landed AND it
+# references gitleaks. Wiring a user's non-gitleaks config would be a
+# silent layer-2 regression.
+_pre_commit_config_has_gitleaks=0
+if [[ -f "$TARGET/.pre-commit-config.yaml" ]] && grep -q "gitleaks/gitleaks" "$TARGET/.pre-commit-config.yaml" 2>/dev/null; then
+  _pre_commit_config_has_gitleaks=1
+fi
+
+if [[ "$_pre_commit_config_has_gitleaks" -eq 0 ]]; then
+  log_warn "skipping 'pre-commit install': .pre-commit-config.yaml doesn't reference gitleaks"
+  log_warn "merge our gitleaks entry into your existing config, or run install --force"
+  _WARNINGS+=("pre_commit_config_missing_gitleaks")
+elif command -v pre-commit >/dev/null 2>&1; then
   if ( cd "$TARGET" && pre-commit install >/dev/null 2>&1 ); then
     log_ok "git pre-commit hook wired"
   else
@@ -305,17 +349,26 @@ if [[ "$SG_JSON" -eq 1 ]]; then
   emit_json_report
 else
   echo
-  log_ok "install complete: $TARGET"
-  log_info "manifest: $MANIFEST"
   if [[ "${#_FILES_CONFLICTED[@]}" -gt 0 ]]; then
-    log_warn "conflicts (not installed): ${_FILES_CONFLICTED[*]}"
-    log_warn "use --force to backup + overwrite"
+    log_warn "install completed with conflicts: $TARGET"
+    log_warn "skipped (use --force to overwrite): ${_FILES_CONFLICTED[*]}"
+  else
+    log_ok "install complete: $TARGET"
   fi
+  log_info "manifest: $MANIFEST"
   echo
-  log_info "Next steps:"
-  log_info "  1. Review the files installed above"
-  log_info "  2. Commit: git add . && git commit -m \"chore: install secrets-guard\""
-  log_info "  3. Set up GitHub branch protection: secrets-guard check-branch-protection <owner>/<repo>"
+  if [[ -n "${_POST_INSTALL_FINDINGS:-}" ]]; then
+    log_warn "!!! post-install scan found $_POST_INSTALL_FINDINGS secret(s) in git history !!!"
+    log_warn "Next steps:"
+    log_warn "  1. ROTATE each exposed credential immediately"
+    log_warn "  2. Remove from git history (git filter-repo, or archive & restart)"
+    log_warn "  3. Then commit the secrets-guard configs"
+  else
+    log_info "Next steps:"
+    log_info "  1. Review the files installed above"
+    log_info "  2. Commit: git add . && git commit -m \"chore: install secrets-guard\""
+    log_info "  3. Set up GitHub branch protection: secrets-guard check-branch-protection <owner>/<repo>"
+  fi
 fi
 
 exit "$_EXIT_CODE"

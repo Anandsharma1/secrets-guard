@@ -1,30 +1,51 @@
 #!/usr/bin/env bash
 # Claude Code PreToolUse hook installed by secrets-guard.
-# Blocks Edit|Write tool calls when gitleaks detects a secret in the
-# content Claude is about to write to a file.
+# Blocks Edit|Write|MultiEdit tool calls when gitleaks detects a secret
+# in the content Claude is about to write to a file.
 #
-# Fail-open if gitleaks or jq is not installed — the git pre-commit
-# hook is the real gate. We also emit a warning to stderr so the user
-# sees the degraded-mode state.
-set -euo pipefail
+# Fail-open policy:
+#   - Missing jq or gitleaks → pass-through with stderr warning
+#   - Malformed JSON input → pass-through (don't wedge the agent)
+#   - jq parse errors on expected fields → pass-through
+# The git pre-commit hook is the real gate; this layer is best-effort.
+set -uo pipefail
 
 # Fail-open on missing deps with visible warning
 if ! command -v jq >/dev/null 2>&1; then
-  echo "secrets-guard: jq not installed — PreToolUse hook running in degraded (pass-through) mode" >&2
+  echo "secrets-guard: jq not installed — PreToolUse hook in degraded (pass-through) mode" >&2
   exit 0
 fi
 if ! command -v gitleaks >/dev/null 2>&1; then
-  echo "secrets-guard: gitleaks not installed — PreToolUse hook running in degraded (pass-through) mode" >&2
+  echo "secrets-guard: gitleaks not installed — PreToolUse hook in degraded (pass-through) mode" >&2
   exit 0
 fi
 
-input="$(cat)"
-tool="$(echo "$input" | jq -r '.tool_name // empty')"
-# Only gate Edit and Write. Bash heredocs bypass this layer — documented
-# limitation. Git pre-commit hook catches them.
-[[ "$tool" == "Edit" || "$tool" == "Write" ]] || exit 0
+input="$(cat)" || exit 0
+# Validate input JSON; fail-open if unparseable
+if ! echo "$input" | jq -e '.' >/dev/null 2>&1; then
+  echo "secrets-guard: received non-JSON hook input — pass-through" >&2
+  exit 0
+fi
 
-content="$(echo "$input" | jq -r '.tool_input.content // .tool_input.new_string // empty')"
+tool="$(echo "$input" | jq -r '.tool_name // empty' 2>/dev/null || echo "")"
+# Gate Edit, Write, and MultiEdit. Bash heredoc writes bypass this layer
+# (documented limitation); git pre-commit hook catches them.
+[[ "$tool" == "Edit" || "$tool" == "Write" || "$tool" == "MultiEdit" ]] || exit 0
+
+# Extract content to scan. MultiEdit has an edits[] array; concatenate
+# all new_string values. Edit has new_string, Write has content.
+content=""
+case "$tool" in
+  Write)
+    content="$(echo "$input" | jq -r '.tool_input.content // empty' 2>/dev/null)"
+    ;;
+  Edit)
+    content="$(echo "$input" | jq -r '.tool_input.new_string // empty' 2>/dev/null)"
+    ;;
+  MultiEdit)
+    content="$(echo "$input" | jq -r '[.tool_input.edits[]?.new_string] | join("\n")' 2>/dev/null)"
+    ;;
+esac
 [[ -n "$content" ]] || exit 0
 
 config_arg=()

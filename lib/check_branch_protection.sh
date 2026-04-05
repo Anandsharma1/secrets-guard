@@ -5,6 +5,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./common.sh
 source "$SCRIPT_DIR/common.sh"
+export SG_COMMAND="check-branch-protection"
 require_bash_4
 
 OWNER_REPO=""
@@ -45,10 +46,14 @@ done
 command -v gh >/dev/null 2>&1 || die "gh CLI not installed. See references/installation.md" "$SG_EXIT_DEP_MISSING"
 gh auth status >/dev/null 2>&1 || die "gh not authenticated. Run 'gh auth login' first." "$SG_EXIT_DEP_MISSING"
 
-# Determine branch
+# Determine branch — handle 404/auth failures cleanly
 if [[ -z "$BRANCH" ]]; then
-  BRANCH="$(gh api "repos/$OWNER_REPO" --jq .default_branch 2>/dev/null || echo "")"
-  [[ -n "$BRANCH" ]] || die "couldn't determine default branch for $OWNER_REPO (repo not found or no access)" "$SG_EXIT_MISUSE"
+  repo_info="$(gh api "repos/$OWNER_REPO" 2>/dev/null)" || repo_info=""
+  if [[ -z "$repo_info" ]]; then
+    die "repository $OWNER_REPO not found or no access (is the name correct? are you authenticated?)" "$SG_EXIT_MISUSE"
+  fi
+  BRANCH="$(echo "$repo_info" | jq -r '.default_branch // empty')"
+  [[ -n "$BRANCH" ]] || die "couldn't determine default branch for $OWNER_REPO" "$SG_EXIT_MISUSE"
 fi
 
 # Fetch branch protection

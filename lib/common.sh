@@ -26,8 +26,31 @@ log_err()   { echo "${C_RED}[secrets-guard ERROR]${C_RESET} $*" >&2; }
 log_ok()    { [[ "${SG_JSON:-0}" -eq 1 ]] || echo "${C_GREEN}[secrets-guard]${C_RESET} $*"; }
 
 die() {
+  local msg="$1"
   local code="${2:-$SG_EXIT_MISUSE}"
-  log_err "$1"
+  if [[ "${SG_JSON:-0}" -eq 1 ]]; then
+    # Emit schema-v1 error envelope to stdout so orchestrators can parse
+    local status
+    case "$code" in
+      "$SG_EXIT_MISUSE") status="misuse" ;;
+      "$SG_EXIT_DEP_MISSING") status="dep_missing" ;;
+      "$SG_EXIT_CONFLICT") status="conflict" ;;
+      "$SG_EXIT_FINDINGS") status="findings" ;;
+      "$SG_EXIT_POLICY_VIOLATION") status="policy_violation" ;;
+      "$SG_EXIT_INTERNAL") status="internal_error" ;;
+      *) status="internal_error" ;;
+    esac
+    local cmd="${SG_COMMAND:-unknown}"
+    jq -n \
+      --arg status "$status" \
+      --argjson ec "$code" \
+      --arg ts "$(sg_now)" \
+      --arg cmd "$cmd" \
+      --arg err "$msg" \
+      '{schema_version:1, command:$cmd, status:$status, exit_code:$ec, timestamp:$ts, data:{}, warnings:[], errors:[$err]}'
+  else
+    log_err "$msg"
+  fi
   exit "$code"
 }
 
@@ -63,12 +86,17 @@ require_cmd() {
 }
 
 # Check that a directory is the root of a git working tree.
+# Uses pwd -P (canonical) to correctly handle symlinked paths.
 assert_git_repo() {
   local dir="$1"
   [[ -d "$dir" ]] || die "not a directory: $dir" "$SG_EXIT_MISUSE"
+  # Detect bare repos (no working tree to install into)
+  if git -C "$dir" rev-parse --is-bare-repository 2>/dev/null | grep -q true; then
+    die "bare repo — no working tree to install into: $dir" "$SG_EXIT_MISUSE"
+  fi
   git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 || die "not a git repo: $dir" "$SG_EXIT_MISUSE"
-  local top; top="$(git -C "$dir" rev-parse --show-toplevel)"
-  local abs; abs="$(cd "$dir" && pwd)"
+  local top; top="$(cd "$(git -C "$dir" rev-parse --show-toplevel)" && pwd -P)"
+  local abs; abs="$(cd "$dir" && pwd -P)"
   [[ "$abs" == "$top" ]] || die "path is inside a git repo but not its root: $dir (root is $top)" "$SG_EXIT_MISUSE"
 }
 
