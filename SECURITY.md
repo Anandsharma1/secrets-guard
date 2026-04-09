@@ -1,5 +1,12 @@
 # Security Policy
 
+## Supported versions
+
+Security fixes are applied to the default branch first.
+For now, only the latest code on the default branch is supported.
+If tagged releases are added, this section should be updated with a
+version support matrix.
+
 ## Reporting vulnerabilities
 
 If you find a vulnerability in **secrets-guard itself** (not in a target

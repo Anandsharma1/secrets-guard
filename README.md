@@ -24,53 +24,93 @@ Layers 1-3 install automatically. Layer 4 you configure once in GitHub
 ## Quick start
 
 ```bash
-# One-time: clone secrets-guard
-git clone https://github.com/Anandsharma1/secrets-guard.git ~/.claude/skills/secrets-guard
-
-# Check your host
-~/.claude/skills/secrets-guard/bin/secrets-guard preflight
-
-# Install protection into a target repo
-~/.claude/skills/secrets-guard/bin/secrets-guard install ~/Projects/my-repo
-
-# Verify GitHub branch protection (layer 4)
-~/.claude/skills/secrets-guard/bin/secrets-guard check-branch-protection myuser/my-repo
+# Clone and install as a Claude Code skill
+git clone https://github.com/Anandsharma1/secrets-guard.git
+cd secrets-guard
+./install.sh
 ```
 
-After install, every `git commit` in the target runs gitleaks before
-accepting — regardless of whether you, Claude, Codex, VS Code, or CI
-invoked it (unless `--no-verify` is used).
+The installer:
+1. **Checks all prerequisites upfront** — reports every tool's status
+   (found/missing) in one pass, with platform-specific install commands
+   for anything missing.
+2. **Copies the skill** into `~/.claude/skills/secrets-guard/` so Claude
+   Code discovers it automatically.
+3. **Links the binary** to `~/.local/bin/secrets-guard` for CLI use.
+4. **Writes metadata** (`.meta.json`) for version tracking and updates.
+5. **Verifies** the installation via preflight.
+
+```bash
+# Install protection into a target repo (from any directory)
+secrets-guard install ~/Projects/my-repo
+
+# Verify GitHub branch protection (layer 4)
+secrets-guard check-branch-protection myuser/my-repo
+```
+
+### Installer options
+
+```bash
+./install.sh                 # install (skips if same version already installed)
+./install.sh --install-deps  # auto-install missing optional tools, then install
+./install.sh --force         # reinstall (backs up existing first)
+./install.sh --no-path       # skip ~/.local/bin symlink
+./install.sh --version       # show source vs installed version + timestamps
+./install.sh --uninstall     # remove skill + PATH symlink
+```
+
+### Update flow
+
+The installer reads `VERSION` from the source and `.meta.json` from the
+installed copy. On re-run:
+- **Same version** → skips ("already up to date").
+- **Different version** → replaces in place, preserves `installed_at`.
+- **No metadata** (pre-version install) → requires `--force`.
 
 ## Prerequisites
 
-**Required:** `git`, `jq`
+**Required:** `git`, `jq`, `bash >= 4.0`
 **Strongly recommended:** `gitleaks`, `pre-commit`, `trufflehog`, `gh`
-**Platform:** Linux, macOS (Bash ≥ 4.0). Windows via WSL2.
+**Platform:** Linux, macOS. Windows via WSL2.
 
-```bash
-# macOS
-brew install jq gitleaks pre-commit trufflehog gh
+The installer checks all tools upfront and reports their status:
 
-# Linux (Debian/Ubuntu)
-sudo apt-get install jq
-# gitleaks, trufflehog, pre-commit — see references/installation.md
 ```
+[ok]    git (required)
+[ok]    jq (required)
+[ok]    gitleaks (optional)
+[ok]    pre-commit (optional)
+[MISS]  trufflehog (optional)
+[ok]    gh (optional)
+```
+
+Missing optional tools show platform-specific install commands.
+Use `--install-deps` to auto-install them, or install manually and
+re-run. The skill installs either way — missing optional tools mean
+degraded protection (fewer layers active), not a failed install.
+
+For manual install commands, see `references/installation.md`.
 
 ## Commands
 
+Once installed, protect repos with the `secrets-guard` CLI:
+
 ```bash
-bin/secrets-guard install <target>           # install all auto-layers
-  --no-ci                                    # skip GH Actions
-  --no-agent-hook                            # skip Claude hook
-  --force                                    # overwrite with backup
-  --post-install-scan                        # run history scan after install
-bin/secrets-guard uninstall <target>         # reverse install (hash-checked)
-  --force                                    # delete user-modified files
-bin/secrets-guard scan <target>              # one-shot history scan
-bin/secrets-guard preflight                  # host + Bash check
-bin/secrets-guard check-branch-protection <owner>/<repo>
-bin/secrets-guard --json <any-command>       # schema-v1 JSON output
+secrets-guard scan <target>                 # scan local files for secrets
+  --history                                 # scan git commit history instead
+secrets-guard install <target>              # install all auto-layers
+  --no-ci                                   # skip GH Actions
+  --no-agent-hook                           # skip Claude hook
+  --force                                   # overwrite with backup
+  --post-install-scan                       # run history scan after install
+secrets-guard uninstall <target>            # reverse install (hash-checked)
+  --force                                   # delete user-modified files
+secrets-guard preflight                     # host + Bash check
+secrets-guard check-branch-protection <owner>/<repo>
+secrets-guard --json <any-command>          # schema-v1 JSON output
 ```
+
+For machine consumers, JSON contracts are versioned in `schemas/*.v1.json`.
 
 ### Exit codes
 
@@ -96,6 +136,18 @@ bin/secrets-guard --json <any-command>       # schema-v1 JSON output
 | `.secrets-guard-manifest` | — | Tracks what install wrote (hash-verified on uninstall) |
 
 All paths in the target repo; all files reversible via `uninstall`.
+The install also wires `.git/hooks/pre-commit`; uninstall removes it when
+`pre-commit` is available.
+
+During install, if `.claude/settings.json` will be created or merged,
+secrets-guard prints a clear warning before writing:
+- which file will change
+- the exact hook entry it will add
+- backup/merge behavior
+
+After install, every `git commit` in the target runs gitleaks before
+accepting — regardless of whether you, Claude, Codex, VS Code, or CI
+invoked it (unless `--no-verify` is used).
 
 ## Safety properties
 
@@ -133,10 +185,22 @@ See `references/tuning_playbook.md` for:
 bash tests/run_tests.sh
 ```
 
-38 tests covering install, uninstall, scan, hooks, preflight,
+52 tests covering install, uninstall, scan, hooks, preflight,
 branch-protection, JSON schemas, end-to-end commit blocking, and the
 `--no-verify` bypass documentation. Tests SKIP cleanly when gitleaks /
 pre-commit are missing.
+
+## Open source usage
+
+- Public repo hygiene:
+  - report vulnerabilities privately (see `SECURITY.md`)
+  - use issues for false positives, tuning, and feature requests
+- Contributor workflow:
+  - see [CONTRIBUTING.md](./CONTRIBUTING.md) for branch, test, and PR expectations
+  - see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community standards
+- Scope statement:
+  - local hooks are guardrails; enforcement requires branch protection
+  - this tool is designed for accidental secret leaks, not malicious insiders
 
 ## Acknowledgements
 

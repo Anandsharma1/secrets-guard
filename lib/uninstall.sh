@@ -42,6 +42,9 @@ MANIFEST="$TARGET/.secrets-guard-manifest"
 _FILES_REMOVED=()
 _FILES_SKIPPED_MODIFIED=()
 _SETTINGS_RESTORED=0
+_WARNINGS=()
+_STATUS="ok"
+_EXIT_CODE="$SG_EXIT_OK"
 
 # Pass 1: restore MERGED (settings.json) from backup.
 # Pass 2: delete CREATED files (with integrity check).
@@ -70,6 +73,22 @@ while IFS=$'\t' read -r kind rel post pre extra; do
     log_warn "no backup for merged file: $rel"
   fi
 done < <(grep -v '^#' "$MANIFEST" | grep -v '^$' || true)
+
+# --- Pass 1.5: remove git hook we wired, before deleting config files ---
+if grep -q '^HOOK_INSTALLED	\.git/hooks/pre-commit	' "$MANIFEST" 2>/dev/null; then
+  if command -v pre-commit >/dev/null 2>&1; then
+    if ( cd "$TARGET" && pre-commit uninstall >/dev/null 2>&1 ); then
+      log_ok "removed: .git/hooks/pre-commit"
+      _FILES_REMOVED+=(".git/hooks/pre-commit")
+    else
+      log_warn "failed to uninstall pre-commit hook cleanly"
+      _WARNINGS+=("pre_commit_uninstall_failed")
+    fi
+  else
+    log_warn "pre-commit not installed; leaving .git/hooks/pre-commit in place"
+    _WARNINGS+=("pre_commit_uninstall_skipped_no_binary")
+  fi
+fi
 
 # --- Pass 2: delete CREATED and OVERWROTE files ---
 while IFS=$'\t' read -r kind rel post pre extra; do
@@ -121,8 +140,13 @@ for d in .claude/hooks .claude .github/workflows .github; do
   fi
 done
 
+if [[ "${#_FILES_SKIPPED_MODIFIED[@]}" -gt 0 || "${#_WARNINGS[@]}" -gt 0 ]]; then
+  _STATUS="conflict"
+  _EXIT_CODE="$SG_EXIT_CONFLICT"
+fi
+
 # Remove the manifest itself (unless there were skipped files we want to preserve state for)
-if [[ "${#_FILES_SKIPPED_MODIFIED[@]}" -eq 0 ]]; then
+if [[ "$_EXIT_CODE" -eq "$SG_EXIT_OK" ]]; then
   rm -f "$MANIFEST"
 else
   log_info "manifest preserved (some files skipped): $MANIFEST"
@@ -136,13 +160,14 @@ to_json_array() {
 
 if [[ "$SG_JSON" -eq 1 ]]; then
   jq -n \
-    --arg status "ok" \
-    --argjson ec 0 \
+    --arg status "$_STATUS" \
+    --argjson ec "$_EXIT_CODE" \
     --arg target "$TARGET" \
     --arg ts "$(sg_now)" \
     --argjson removed "$(to_json_array "${_FILES_REMOVED[@]+"${_FILES_REMOVED[@]}"}")" \
     --argjson skipped_mod "$(to_json_array "${_FILES_SKIPPED_MODIFIED[@]+"${_FILES_SKIPPED_MODIFIED[@]}"}")" \
     --argjson settings_restored "$_SETTINGS_RESTORED" \
+    --argjson warnings "$(to_json_array "${_WARNINGS[@]+"${_WARNINGS[@]}"}")" \
     '{
       schema_version: 1,
       command: "uninstall",
@@ -156,12 +181,11 @@ if [[ "$SG_JSON" -eq 1 ]]; then
         settings_restored: ($settings_restored == 1),
         manifest_found: true
       },
-      warnings: [],
+      warnings: $warnings,
       errors: []
     }'
 else
   log_ok "uninstall complete: $TARGET"
-  log_info "note: .git/hooks/pre-commit left in place — run 'pre-commit uninstall' in target if desired"
   if [[ "${#_FILES_SKIPPED_MODIFIED[@]}" -gt 0 ]]; then
     echo
     log_warn "skipped ${#_FILES_SKIPPED_MODIFIED[@]} user-modified file(s): ${_FILES_SKIPPED_MODIFIED[*]}"
@@ -169,4 +193,4 @@ else
   fi
 fi
 
-exit "$SG_EXIT_OK"
+exit "$_EXIT_CODE"

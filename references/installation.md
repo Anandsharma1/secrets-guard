@@ -6,6 +6,7 @@ secrets-guard orchestrates external tools. Install these on your host.
 
 - **git** — almost certainly already installed
 - **jq** — JSON processor, needed for `.claude/settings.json` merges
+- **bash >= 4.0** — required by the CLI and scripts
 
 ```bash
 # Debian/Ubuntu
@@ -13,6 +14,7 @@ sudo apt-get install jq
 
 # macOS
 brew install jq
+brew install bash
 
 # Fedora/RHEL
 sudo dnf install jq
@@ -94,3 +96,12 @@ Expected output (all present):
 
 Optional tools showing `MISSING` are fine — install lands but that
 layer is skipped or runs in degraded mode.
+
+## Notes for public repo maintainers
+
+- Keep scanner/tool versions pinned and update intentionally:
+  - gitleaks rev in `templates/pre-commit-config.yaml`
+  - trufflehog and gitleaks-action pins in `templates/github-workflow.yml`
+- Run `bash tests/run_tests.sh` before tagging releases.
+- If uninstall reports warnings (for example, user-modified files),
+  review and resolve those before documenting rollback as complete.

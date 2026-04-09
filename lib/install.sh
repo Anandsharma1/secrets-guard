@@ -51,18 +51,56 @@ assert_git_repo "$TARGET"
 
 MANIFEST="$TARGET/.secrets-guard-manifest"
 TS_SAFE="$(date -u +%Y%m%dT%H%M%SZ)"
+PREVIOUS_MANIFEST=""
+if [[ -f "$MANIFEST" ]]; then
+  PREVIOUS_MANIFEST="$(mktemp)"
+  cp "$MANIFEST" "$PREVIOUS_MANIFEST" || die "failed to snapshot prior manifest" "$SG_EXIT_INTERNAL"
+fi
+
+prior_manifest_record() {
+  local relpath="$1"
+  [[ -n "$PREVIOUS_MANIFEST" && -f "$PREVIOUS_MANIFEST" ]] || return 1
+  awk -F'\t' -v rel="$relpath" '
+    $0 !~ /^#/ && $0 !~ /^$/ && $2 == rel { rec = $0 }
+    END {
+      if (rec != "") print rec
+      else exit 1
+    }
+  ' "$PREVIOUS_MANIFEST"
+}
+
+prior_manifest_kind() {
+  local relpath="$1"
+  local rec
+  rec="$(prior_manifest_record "$relpath" 2>/dev/null)" || return 1
+  printf '%s\n' "$rec" | awk -F'\t' '{print $1}'
+}
+
+prior_manifest_pre_hash() {
+  local relpath="$1"
+  local rec
+  rec="$(prior_manifest_record "$relpath" 2>/dev/null)" || return 1
+  printf '%s\n' "$rec" | awk -F'\t' '{print $4}'
+}
+
+prior_manifest_extra() {
+  local relpath="$1"
+  local rec
+  rec="$(prior_manifest_record "$relpath" 2>/dev/null)" || return 1
+  printf '%s\n' "$rec" | awk -F'\t' '{print $5}'
+}
 
 # Read prior manifest (if any) to track settings.json ownership across installs.
-# Needed to prevent backup-pollution on repeated installs (critical bug #1).
+# Needed to prevent backup-pollution on repeated installs and to preserve
+# uninstall provenance for files first installed with --force.
 PRIOR_SETTINGS_STATE="none"   # one of: none, created, merged
 PRIOR_SETTINGS_BACKUP=""      # filename of pre-existing backup, if any
-if [[ -f "$MANIFEST" ]]; then
-  if grep -qP '^CREATED\t\.claude/settings\.json\t' "$MANIFEST" 2>/dev/null; then
+if prior_kind="$(prior_manifest_kind ".claude/settings.json" 2>/dev/null)"; then
+  if [[ "$prior_kind" == "CREATED" ]]; then
     PRIOR_SETTINGS_STATE="created"
-  fi
-  if grep -qP '^MERGED\t\.claude/settings\.json\t' "$MANIFEST" 2>/dev/null; then
+  elif [[ "$prior_kind" == "MERGED" ]]; then
     PRIOR_SETTINGS_STATE="merged"
-    PRIOR_SETTINGS_BACKUP="$(awk -F'\t' '$1=="MERGED" && $2==".claude/settings.json" {print $5}' "$MANIFEST" | head -n1)"
+    PRIOR_SETTINGS_BACKUP="$(prior_manifest_extra ".claude/settings.json" 2>/dev/null || true)"
   fi
 fi
 
@@ -97,15 +135,30 @@ install_file() {
   local src="$1" dst_rel="$2" desc="$3"
   local dst="$TARGET/$dst_rel"
   local dst_dir; dst_dir="$(dirname "$dst")"
+  local prior_kind="" prior_pre="-" prior_extra="-"
+  prior_kind="$(prior_manifest_kind "$dst_rel" 2>/dev/null || true)"
+  prior_pre="$(prior_manifest_pre_hash "$dst_rel" 2>/dev/null || echo "-")"
+  prior_extra="$(prior_manifest_extra "$dst_rel" 2>/dev/null || echo "-")"
   mkdir -p "$dst_dir"
 
   if [[ -f "$dst" ]]; then
     if cmp -s "$src" "$dst"; then
       log_info "unchanged: $desc"
       _FILES_SKIPPED+=("$dst_rel")
-      # Still track in manifest so uninstall knows we "own" it
       local h; h="$(sg_sha256 "$dst")"
-      manifest_record CREATED "$dst_rel" "$h" "-" "-"
+      case "$prior_kind" in
+        CREATED)
+          manifest_record CREATED "$dst_rel" "$h" "-" "-"
+          ;;
+        OVERWROTE)
+          manifest_record OVERWROTE "$dst_rel" "$h" "$prior_pre" "$prior_extra"
+          ;;
+        *)
+          # File existed before this install and already matched our template.
+          # Keep it out of uninstall ownership to avoid deleting user-owned files.
+          manifest_record PRESERVED "$dst_rel" "$h" "$h" "preexisting-identical"
+          ;;
+      esac
       return 0
     fi
     if [[ "$FORCE" -eq 0 ]]; then
@@ -122,7 +175,7 @@ install_file() {
     local post_hash; post_hash="$(sg_sha256 "$dst")"
     log_ok "overwrote (backup at $(basename "$backup")): $desc"
     _FILES_OVERWRITTEN+=("$dst_rel")
-    manifest_record OVERWROTE "$dst_rel" "$post_hash" "$pre_hash" "$(basename "$backup")"
+    manifest_record OVERWROTE "$dst_rel" "$post_hash" "$pre_hash" "$TS_SAFE"
   else
     cp "$src" "$dst" || die "failed to write (permissions? disk full?): $dst_rel" "$SG_EXIT_INTERNAL"
     local post_hash; post_hash="$(sg_sha256 "$dst")"
@@ -140,6 +193,21 @@ install_gitleaks_config() {
   rm -f "$tmp"
 }
 
+emit_agent_settings_notice() {
+  local settings_rel=".claude/settings.json"
+  local action="create"
+  if [[ -f "$TARGET/$settings_rel" ]]; then
+    action="merge"
+  fi
+  # IMPORTANT: Any mutation of coding-agent settings files (Claude today,
+  # other agents later) must emit a clear user notice BEFORE writing:
+  # file path, exact change being added, and merge/backup behavior.
+  log_warn "about to modify coding-agent settings: $settings_rel ($action)"
+  log_warn "planned change: add PreToolUse matcher Edit|Write|MultiEdit -> .claude/hooks/block-secrets.sh"
+  log_warn "merge behavior: preserve existing hooks; back up pre-existing settings.json before replacing content"
+  _WARNINGS+=("agent_settings_change_notice:.claude/settings.json:add PreToolUse Edit|Write|MultiEdit -> .claude/hooks/block-secrets.sh; preserve existing hooks; backup pre-existing file")
+}
+
 # Install & register Claude PreToolUse hook via jq-based merge into settings.json.
 install_claude_hook() {
   require_cmd jq
@@ -148,6 +216,7 @@ install_claude_hook() {
 
   local settings="$TARGET/.claude/settings.json"
   mkdir -p "$(dirname "$settings")"
+  emit_agent_settings_notice
 
   if [[ ! -f "$settings" ]]; then
     # Fresh creation
@@ -311,6 +380,7 @@ if [[ "$_pre_commit_config_has_gitleaks" -eq 0 ]]; then
 elif command -v pre-commit >/dev/null 2>&1; then
   if ( cd "$TARGET" && pre-commit install >/dev/null 2>&1 ); then
     log_ok "git pre-commit hook wired"
+    manifest_record HOOK_INSTALLED ".git/hooks/pre-commit" "-" "-" "pre-commit"
   else
     log_warn "pre-commit install failed; run 'pre-commit install' manually in target"
     _WARNINGS+=("pre_commit_install_failed")

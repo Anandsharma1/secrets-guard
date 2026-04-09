@@ -226,6 +226,34 @@ test_install_json_output_schema() {
     || { echo "  FAIL: json schema invalid"; echo "$out"; return 1; }
 }
 
+test_install_preserves_preexisting_identical_file() {
+  local target; target="$(make_target_repo install_identical)"
+  cp "$ROOT/templates/pre-commit-config.yaml" "$target/.pre-commit-config.yaml"
+  "$SG_BIN" install "$target" --no-agent-hook --no-ci >/dev/null 2>&1
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  assert_file_exists "$target/.pre-commit-config.yaml"
+}
+
+test_reinstall_after_force_restores_original_file() {
+  local target; target="$(make_target_repo install_reinstall_force)"
+  echo "# user custom" > "$target/.gitleaks.toml"
+  "$SG_BIN" install "$target" --no-agent-hook --no-ci --force >/dev/null 2>&1
+  "$SG_BIN" install "$target" --no-agent-hook --no-ci >/dev/null 2>&1
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  assert_file_exists "$target/.gitleaks.toml"
+  assert_contains "$target/.gitleaks.toml" "user custom"
+}
+
+test_install_warns_before_modifying_agent_settings() {
+  local target; target="$(make_target_repo install_notice)"
+  local out
+  out="$("$SG_BIN" install "$target" 2>&1)" || true
+  echo "$out" | grep -q "about to modify coding-agent settings: .claude/settings.json" \
+    || { echo "  FAIL: missing settings notice"; echo "$out"; return 1; }
+  echo "$out" | grep -q "planned change: add PreToolUse matcher Edit|Write|MultiEdit" \
+    || { echo "  FAIL: missing settings change details"; echo "$out"; return 1; }
+}
+
 run_test test_install_writes_base_files
 run_test test_install_rejects_non_git_target
 run_test test_install_runs_pre_commit_install
@@ -237,6 +265,9 @@ run_test test_install_preserves_user_file_without_force
 run_test test_install_force_overwrites_with_backup
 run_test test_install_idempotent_second_run
 run_test test_install_json_output_schema
+run_test test_install_preserves_preexisting_identical_file
+run_test test_reinstall_after_force_restores_original_file
+run_test test_install_warns_before_modifying_agent_settings
 
 # --- end-to-end: install then commit ---
 test_install_blocks_commit_with_secret() {
@@ -350,12 +381,36 @@ test_uninstall_json_output() {
     || { echo "  FAIL: uninstall json invalid"; echo "$out"; return 1; }
 }
 
+test_uninstall_removes_pre_commit_hook() {
+  if ! command -v pre-commit >/dev/null; then echo "  SKIP: pre-commit missing"; return 0; fi
+  local target; target="$(make_target_repo uninstall_hook)"
+  "$SG_BIN" install "$target" --no-agent-hook --no-ci >/dev/null 2>&1
+  assert_file_exists "$target/.git/hooks/pre-commit"
+  "$SG_BIN" uninstall "$target" >/dev/null 2>&1
+  assert_file_absent "$target/.git/hooks/pre-commit"
+  echo "after uninstall" >> "$target/README.md"
+  git -C "$target" add README.md
+  ( cd "$target" && git commit -m "post uninstall commit" >/dev/null 2>&1 )
+  assert_exit_code $? 0
+}
+
+test_uninstall_json_reports_conflict() {
+  local target; target="$(make_target_repo uninstall_json_conflict)"
+  "$SG_BIN" install "$target" --no-agent-hook --no-ci >/dev/null 2>&1
+  echo "# user edit" >> "$target/.gitleaks.toml"
+  local out; out="$("$SG_BIN" --json uninstall "$target" 2>/dev/null)" || true
+  echo "$out" | jq -e '.status == "conflict" and .exit_code == 4 and (.data.files_skipped_modified | length == 1)' >/dev/null \
+    || { echo "  FAIL: uninstall json did not report conflict"; echo "$out"; return 1; }
+}
+
 run_test test_uninstall_removes_all_created_files
 run_test test_uninstall_restores_preexisting_settings
 run_test test_uninstall_skips_user_modified_file
 run_test test_uninstall_force_removes_user_modified
 run_test test_uninstall_rejects_without_manifest
 run_test test_uninstall_json_output
+run_test test_uninstall_removes_pre_commit_hook
+run_test test_uninstall_json_reports_conflict
 
 # --- scan ---
 test_scan_finds_historical_secret() {

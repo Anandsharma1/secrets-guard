@@ -15,10 +15,11 @@ Layers 1-3 install automatically. Layer 4 is verified, not auto-configured.
 
 ## When to use
 
+- User wants to scan local code for secrets (primary use case).
+- User wants to scan git history for leaked credentials (`--history`).
 - User wants to stop secrets from being committed to a git repo.
 - User is onboarding a new repo and wants defense-in-depth set up.
 - User wants Claude Code to refuse to write secrets into files.
-- User wants a historical scan of a repo to find pre-existing leaks.
 
 **Do not use** for scanning downloaded code for malware — that's
 `repo-safety-scan`. secrets-guard protects your own repos.
@@ -34,6 +35,12 @@ with required CI checks (layer 4).
 ## Invocation
 
 ```bash
+# Scan local files for secrets (primary use case)
+bin/secrets-guard scan <target-repo>
+
+# Scan git commit history for leaked secrets
+bin/secrets-guard scan <target-repo> --history
+
 # Install all auto-installable layers
 bin/secrets-guard install <target-repo>
 
@@ -41,9 +48,6 @@ bin/secrets-guard install <target-repo>
 bin/secrets-guard install <target> --no-ci --no-agent-hook
 bin/secrets-guard install <target> --force            # overwrite with backup
 bin/secrets-guard install <target> --post-install-scan
-
-# One-shot history scan (standalone, no install needed)
-bin/secrets-guard scan <target-repo>
 
 # Check host tools + Bash version
 bin/secrets-guard preflight
@@ -61,18 +65,22 @@ bin/secrets-guard --json scan <target-repo>
 
 ## How Claude should use this skill
 
-1. **Confirm target.** Ask which repo to install into. Confirm it's a
-   git working-tree root.
-2. **Run preflight first.** Execute `bin/secrets-guard preflight`. If
-   required tools are missing (git, jq), surface install hints from
-   `references/installation.md`. If optional tools are missing
-   (gitleaks, pre-commit), warn that protection will be degraded.
-3. **Run install.** Quote the log output to the user.
+1. **Default to current project.** Use the current working directory as
+   the target repo unless the user specifies a different path. Confirm
+   it's a git working-tree root.
+2. **Scan is the primary action.** When the user asks to "scan",
+   "check for secrets", or similar, run `bin/secrets-guard scan <target>`.
+   This scans local files by default. Only add `--history` if the user
+   explicitly asks about git history or leaked credentials in past commits.
+3. **For installing protection layers:** run preflight first
+   (`bin/secrets-guard preflight`), show raw output. If optional tools
+   are missing, ask the user if they want to install them. Then run
+   `bin/secrets-guard install <target> --post-install-scan`.
 4. **Remind about branch protection.** After install, tell the user:
    *"Local hooks are guardrails — for enforcement, set up branch
    protection with `secrets-guard check-branch-protection <owner>/<repo>`."*
-5. **Offer post-install scan** if the repo has prior commits. Use
-   `--post-install-scan` or run `scan` separately.
+5. **Show raw output** from all commands — do not paraphrase or
+   summarize tool output.
 6. **Never run `install` against a repo you don't own** without
    explicit user confirmation.
 

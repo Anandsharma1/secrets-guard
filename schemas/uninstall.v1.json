@@ -7,8 +7,8 @@
   "properties": {
     "schema_version": {"const": 1},
     "command": {"const": "uninstall"},
-    "status": {"enum": ["ok", "misuse", "internal_error"]},
-    "exit_code": {"type": "integer", "enum": [0, 1, 10]},
+    "status": {"enum": ["ok", "conflict", "misuse", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 4, 10]},
     "timestamp": {"type": "string", "format": "date-time"},
     "data": {
       "type": "object",

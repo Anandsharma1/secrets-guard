@@ -7,8 +7,8 @@
   "properties": {
     "schema_version": {"const": 1},
     "command": {"const": "install"},
-    "status": {"enum": ["ok", "conflict", "misuse", "dep_missing", "internal_error"]},
-    "exit_code": {"type": "integer", "enum": [0, 1, 2, 4, 10]},
+    "status": {"enum": ["ok", "findings", "conflict", "misuse", "dep_missing", "internal_error"]},
+    "exit_code": {"type": "integer", "enum": [0, 1, 2, 3, 4, 10]},
     "timestamp": {"type": "string", "format": "date-time"},
     "data": {
       "type": "object",

@@ -1,5 +1,9 @@
 # secrets-guard — Design Spec
 
+> **Status note (public repo):** this file is a historical design artifact.
+> Canonical current behavior lives in `README.md`, `references/*`, and the
+> executable code/tests under `lib/`, `templates/`, and `tests/`.
+
 **Date:** 2026-04-05
 **Owner:** Anandsharma1
 **Status:** Revised after adversarial review — implementation pending

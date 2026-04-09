@@ -69,17 +69,17 @@ if [[ -z "$protection_json" ]]; then
 else
   PROTECTED=1
   REQUIRED_CHECKS="$(echo "$protection_json" | jq -c '.required_status_checks.contexts // []')"
-  # Check if any required context references our workflow ("secret-scan" job)
-  if echo "$REQUIRED_CHECKS" | jq -e 'any(. | test("secret-scan"; "i"))' >/dev/null; then
+  if echo "$REQUIRED_CHECKS" | jq -e 'index("secret-scan / trufflehog-verified") != null' >/dev/null \
+    && echo "$REQUIRED_CHECKS" | jq -e 'index("secret-scan / gitleaks-scan") != null' >/dev/null; then
     HAS_SECRET_SCAN=1
     STATUS="ok"
     EC="$SG_EXIT_OK"
-    MESSAGE="branch '$BRANCH' is protected; secret-scan check is required"
+    MESSAGE="branch '$BRANCH' is protected; both secret-scan checks are required"
   else
     HAS_SECRET_SCAN=0
     STATUS="policy_violation"
     EC="$SG_EXIT_POLICY_VIOLATION"
-    MESSAGE="branch '$BRANCH' is protected but secret-scan is NOT a required check"
+    MESSAGE="branch '$BRANCH' is protected but one or more required secret-scan checks are missing"
   fi
 fi
 

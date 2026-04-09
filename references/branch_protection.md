@@ -75,7 +75,7 @@ Output on a correctly protected repo:
 Repository: myuser/my-repo
 Branch:     main
 
-[secrets-guard] branch 'main' is protected; secret-scan check is required
+[secrets-guard] branch 'main' is protected; both secret-scan checks are required
   required: secret-scan / trufflehog-verified
   required: secret-scan / gitleaks-scan
 ```
@@ -109,13 +109,15 @@ protection. But you can:
 **"has_secret_scan_check: false" but I set up required checks**
 
 Check the exact job name. The workflow file ships with:
-- Job name `trufflehog-verified` with `name: trufflehog (verified)`
-- Job name `gitleaks-scan` with `name: gitleaks (unverified)`
+- Job name `trufflehog-verified`
+- Job name `gitleaks-scan`
 
 GitHub uses `<workflow-name> / <job-name>` for the status check
 context. Verify with `gh api repos/<owner>/<repo>/branches/main/protection`
 and check that `required_status_checks.contexts` contains strings
-matching `secret-scan`.
+matching:
+- `secret-scan / trufflehog-verified`
+- `secret-scan / gitleaks-scan`
 
 **"gh not authenticated"**
 
