@@ -1,24 +1,27 @@
 ---
 name: secrets-guard
-description: Use when the user wants to install defense-in-depth secret-scanning protection into a git repo — blocks API keys, passwords, and tokens from being written by the agent (via Claude PreToolUse hook), committed locally (via git pre-commit + gitleaks), or pushed to GitHub (via TruffleHog + gitleaks CI jobs). Includes a branch-protection verifier. Triggered by "install secrets-guard", "prevent secret commits", "set up gitleaks", "stop me from committing API keys", "scan this repo for leaked keys".
+description: Use when the user wants to scan code for secrets, install secret-scanning protection into a git repo, or check for leaked credentials. Triggered by "scan for secrets", "check for API keys", "install secrets-guard", "prevent secret commits", "set up gitleaks", "stop me from committing API keys".
 ---
 
 # secrets-guard
 
-Installs a layered secret-protection stack into any git repo:
-1. **Claude Code PreToolUse hook** (agent-time guardrail)
-2. **git native pre-commit hook + gitleaks** (commit-time guardrail)
-3. **GitHub Actions + TruffleHog (verified) + gitleaks** (push-time detection)
-4. **Branch protection + required status check** (enforcement — user must configure once in GitHub UI; `check-branch-protection` verifies)
+Defense-in-depth secret protection for git repos:
 
-Layers 1-3 install automatically. Layer 4 is verified, not auto-configured.
+1. **Claude Code PreToolUse hook** — agent-time guardrail (user-level,
+   installed globally by `install.sh`, protects all repos)
+2. **git pre-commit hook + gitleaks** — commit-time guardrail (per-repo)
+3. **GitHub Actions + TruffleHog + gitleaks** — push-time detection (per-repo)
+4. **Branch protection + required status check** — enforcement (user
+   configures in GitHub UI; `check-branch-protection` verifies)
+
+Layer 1 is installed globally with the skill. Layers 2-3 are per-repo
+because git hooks and CI workflows live inside each repository.
 
 ## When to use
 
 - User wants to scan local code for secrets (primary use case).
 - User wants to scan git history for leaked credentials (`--history`).
-- User wants to stop secrets from being committed to a git repo.
-- User is onboarding a new repo and wants defense-in-depth set up.
+- User wants to install commit-time / push-time protection into a repo.
 - User wants Claude Code to refuse to write secrets into files.
 
 **Do not use** for scanning downloaded code for malware — that's
@@ -41,11 +44,10 @@ bin/secrets-guard scan <target-repo>
 # Scan git commit history for leaked secrets
 bin/secrets-guard scan <target-repo> --history
 
-# Install all auto-installable layers
+# Install per-repo layers (pre-commit + CI)
 bin/secrets-guard install <target-repo>
-
-# Selective install
-bin/secrets-guard install <target> --no-ci --no-agent-hook
+bin/secrets-guard install <target> --no-ci            # skip CI workflow
+bin/secrets-guard install <target> --no-agent-hook    # skip repo-level hook (global hook covers it)
 bin/secrets-guard install <target> --force            # overwrite with backup
 bin/secrets-guard install <target> --post-install-scan
 
@@ -66,21 +68,45 @@ bin/secrets-guard --json scan <target-repo>
 ## How Claude should use this skill
 
 1. **Default to current project.** Use the current working directory as
-   the target repo unless the user specifies a different path. Confirm
-   it's a git working-tree root.
+   the target repo unless the user specifies a different path.
+
 2. **Scan is the primary action.** When the user asks to "scan",
    "check for secrets", or similar, run `bin/secrets-guard scan <target>`.
    This scans local files by default. Only add `--history` if the user
    explicitly asks about git history or leaked credentials in past commits.
-3. **For installing protection layers:** run preflight first
-   (`bin/secrets-guard preflight`), show raw output. If optional tools
-   are missing, ask the user if they want to install them. Then run
-   `bin/secrets-guard install <target> --post-install-scan`.
+
+3. **For installing per-repo protection, confirm each layer with the
+   user before proceeding.** Present what will be installed and ask:
+
+   > I'll install secret-scanning protection into this repo. Here's
+   > what each layer does:
+   >
+   > - **Pre-commit hook + gitleaks config** — blocks secrets at
+   >   `git commit` time. Creates `.pre-commit-config.yaml`,
+   >   `.gitleaks.toml`, wires `.git/hooks/pre-commit`.
+   > - **GitHub Actions CI workflow** — scans on push with TruffleHog
+   >   + gitleaks. Creates `.github/workflows/secret-scan.yml`.
+   > - **Post-install scan** — scans existing files for secrets.
+   >
+   > Which layers do you want? (all / just pre-commit / just CI /
+   > skip post-install scan)
+
+   Then run the appropriate command:
+   - All: `bin/secrets-guard install <target> --no-agent-hook --post-install-scan`
+   - No CI: `bin/secrets-guard install <target> --no-ci --no-agent-hook`
+   - No pre-commit: not supported — suggest manual gitleaks config
+
+   Note: always pass `--no-agent-hook` for per-repo installs because
+   the global Claude hook (Layer 1) already covers agent-time protection.
+   A per-repo hook would be redundant.
+
 4. **Remind about branch protection.** After install, tell the user:
    *"Local hooks are guardrails — for enforcement, set up branch
    protection with `secrets-guard check-branch-protection <owner>/<repo>`."*
+
 5. **Show raw output** from all commands — do not paraphrase or
    summarize tool output.
+
 6. **Never run `install` against a repo you don't own** without
    explicit user confirmation.
 

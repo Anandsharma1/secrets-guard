@@ -36,12 +36,21 @@ The installer:
    for anything missing.
 2. **Copies the skill** into `~/.claude/skills/secrets-guard/` so Claude
    Code discovers it automatically.
-3. **Links the binary** to `~/.local/bin/secrets-guard` for CLI use.
-4. **Writes metadata** (`.meta.json`) for version tracking and updates.
-5. **Verifies** the installation via preflight.
+3. **Installs Layer 1 globally** — copies the PreToolUse hook to
+   `~/.claude/hooks/block-secrets.sh` and registers it in
+   `~/.claude/settings.json`. This protects all repos immediately — Claude
+   Code will block secret writes in every project.
+4. **Links the binary** to `~/.local/bin/secrets-guard` for CLI use.
+5. **Writes metadata** (`.meta.json`) for version tracking and updates.
+6. **Verifies** the installation via preflight.
+
+After install, you can scan any repo and optionally add per-repo protection:
 
 ```bash
-# Install protection into a target repo (from any directory)
+# Scan local files for secrets (works immediately, no per-repo setup needed)
+secrets-guard scan ~/Projects/my-repo
+
+# Add per-repo commit-time + CI protection (layers 2-3)
 secrets-guard install ~/Projects/my-repo
 
 # Verify GitHub branch protection (layer 4)
@@ -56,7 +65,7 @@ secrets-guard check-branch-protection myuser/my-repo
 ./install.sh --force         # reinstall (backs up existing first)
 ./install.sh --no-path       # skip ~/.local/bin symlink
 ./install.sh --version       # show source vs installed version + timestamps
-./install.sh --uninstall     # remove skill + PATH symlink
+./install.sh --uninstall     # remove skill + global hook + PATH symlink
 ```
 
 ### Update flow
@@ -124,28 +133,34 @@ For machine consumers, JSON contracts are versioned in `schemas/*.v1.json`.
 | 5 | policy violation (branch protection) |
 | 10 | internal error |
 
-## What gets written into your target repo
+## What gets installed where
+
+### Global (by `install.sh`, once)
+
+| File | Layer | Content |
+|------|-------|---------|
+| `~/.claude/hooks/block-secrets.sh` | 1 | PreToolUse hook script |
+| `~/.claude/settings.json` | 1 | Hook registered (merged, backup saved) |
+| `~/.claude/skills/secrets-guard/` | — | Skill + binary + runtime files |
+| `~/.local/bin/secrets-guard` | — | Symlink to binary |
+
+Layer 1 protects all repos immediately — Claude Code blocks secret
+writes in every project without any per-repo setup.
+
+### Per-repo (by `secrets-guard install <target>`)
 
 | File | Layer | Content |
 |------|-------|---------|
 | `.pre-commit-config.yaml` | 2 | Pinned gitleaks hook |
 | `.gitleaks.toml` | 2 | Rules + allowlist (extends 150+ defaults + our additions) |
 | `.github/workflows/secret-scan.yml` | 3 | TruffleHog verified + gitleaks parallel jobs |
-| `.claude/hooks/block-secrets.sh` | 1 | PreToolUse hook script |
-| `.claude/settings.json` | 1 | Merged with your existing hooks (backup saved) |
 | `.secrets-guard-manifest` | — | Tracks what install wrote (hash-verified on uninstall) |
 
-All paths in the target repo; all files reversible via `uninstall`.
-The install also wires `.git/hooks/pre-commit`; uninstall removes it when
-`pre-commit` is available.
+All per-repo files are reversible via `secrets-guard uninstall`.
+The install also wires `.git/hooks/pre-commit`; uninstall removes it
+when `pre-commit` is available.
 
-During install, if `.claude/settings.json` will be created or merged,
-secrets-guard prints a clear warning before writing:
-- which file will change
-- the exact hook entry it will add
-- backup/merge behavior
-
-After install, every `git commit` in the target runs gitleaks before
+After per-repo install, every `git commit` runs gitleaks before
 accepting — regardless of whether you, Claude, Codex, VS Code, or CI
 invoked it (unless `--no-verify` is used).
 

@@ -123,10 +123,39 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "$UNINSTALL" == true ]]; then
   info "Uninstalling secrets-guard skill..."
+
+  # Remove global Claude hook
+  if [[ -f "${HOME}/.claude/hooks/block-secrets.sh" ]]; then
+    rm -f "${HOME}/.claude/hooks/block-secrets.sh"
+    ok "Removed ${HOME}/.claude/hooks/block-secrets.sh"
+  fi
+
+  # Remove hook entry from user-level settings.json
+  if [[ -f "${HOME}/.claude/settings.json" ]] && command -v jq >/dev/null 2>&1; then
+    has_hook="$(jq '
+      (.hooks.PreToolUse // [])
+      | map(select(.hooks[]?.command | test("block-secrets\\.sh")))
+      | length
+    ' "${HOME}/.claude/settings.json" 2>/dev/null || echo 0)"
+    if [[ "$has_hook" -gt 0 ]]; then
+      tmp_settings="$(mktemp)"
+      jq '
+        .hooks.PreToolUse //= []
+        | .hooks.PreToolUse |= map(
+            select((.hooks // []) | all(.command | test("block-secrets\\.sh") | not))
+          )
+      ' "${HOME}/.claude/settings.json" > "$tmp_settings" && mv "$tmp_settings" "${HOME}/.claude/settings.json"
+      ok "Removed PreToolUse hook from ${HOME}/.claude/settings.json"
+    fi
+  fi
+
+  # Remove PATH symlink
   if [[ -L "${LOCAL_BIN}/secrets-guard" ]]; then
     rm -f "${LOCAL_BIN}/secrets-guard"
     ok "Removed ${LOCAL_BIN}/secrets-guard"
   fi
+
+  # Remove skill directory
   if [[ -d "$SKILL_DIR" ]]; then
     rm -rf "$SKILL_DIR"
     ok "Removed ${SKILL_DIR}"
@@ -334,6 +363,63 @@ installed_at="${prev_installed_at:-$now}"
 meta_write "$SOURCE_VERSION" "$installed_at" "$now"
 
 ok "Skill files installed (v${SOURCE_VERSION})"
+
+# ---------------------------------------------------------------------------
+# Layer 1: Global Claude Code PreToolUse hook
+# ---------------------------------------------------------------------------
+CLAUDE_DIR="${HOME}/.claude"
+CLAUDE_HOOKS_DIR="${CLAUDE_DIR}/hooks"
+CLAUDE_SETTINGS="${CLAUDE_DIR}/settings.json"
+HOOK_SCRIPT="${CLAUDE_HOOKS_DIR}/block-secrets.sh"
+
+info "Installing global Claude PreToolUse hook (Layer 1)..."
+
+# Copy hook script
+mkdir -p "$CLAUDE_HOOKS_DIR"
+cp "${SOURCE_DIR}/templates/claude-hook-block-secrets.sh" "$HOOK_SCRIPT"
+chmod +x "$HOOK_SCRIPT"
+ok "Installed ${HOOK_SCRIPT}"
+
+# Merge hook into user-level settings.json
+if command -v jq >/dev/null 2>&1; then
+  # Create settings.json if it doesn't exist
+  if [[ ! -f "$CLAUDE_SETTINGS" ]]; then
+    echo '{}' > "$CLAUDE_SETTINGS"
+  fi
+
+  # Check if hook is already registered
+  has_hook="$(jq '
+    (.hooks.PreToolUse // [])
+    | map(select(.hooks[]?.command | test("block-secrets\\.sh")))
+    | length
+  ' "$CLAUDE_SETTINGS" 2>/dev/null || echo 0)"
+
+  if [[ "$has_hook" -gt 0 ]]; then
+    ok "PreToolUse hook already registered in ${CLAUDE_SETTINGS}"
+  else
+    # Back up before modifying
+    cp "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.sg-backup.$(date +%Y%m%d%H%M%S)"
+
+    tmp_settings="$(mktemp)"
+    jq --arg hook_path "$HOOK_SCRIPT" '
+      .hooks //= {}
+      | .hooks.PreToolUse //= []
+      | .hooks.PreToolUse += [{
+          "matcher": "Edit|Write|MultiEdit",
+          "hooks": [{
+            "type": "command",
+            "command": $hook_path,
+            "timeout": 10
+          }]
+        }]
+    ' "$CLAUDE_SETTINGS" > "$tmp_settings" && mv "$tmp_settings" "$CLAUDE_SETTINGS"
+    ok "PreToolUse hook registered in ${CLAUDE_SETTINGS}"
+  fi
+else
+  warn "jq not available — cannot auto-register hook in settings.json."
+  warn "Add this manually to ~/.claude/settings.json under hooks.PreToolUse:"
+  warn '  {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "'"$HOOK_SCRIPT"'", "timeout": 10}]}'
+fi
 
 # ---------------------------------------------------------------------------
 # PATH setup
